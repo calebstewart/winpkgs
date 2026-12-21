@@ -67,7 +67,7 @@ function Get-WinPkgsPlan {
                     Detail   = 'installed by winpkgs, no longer declared'
                     Resource = @{
                         type = 'winpkgs/scoop'; id = $id; scope = $scope
-                        properties = @{ name = $id; bucket = $null; version = $null; scope = $scope }
+                        properties = @{ name = $id; bucket = $null; version = $null; scope = $scope; prune = $true }
                     }
                     Current  = $null
                 }

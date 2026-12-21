@@ -20,6 +20,12 @@
     app already installed from another bucket is not moved: Scoop has no
     command for it, and a bucket mismatch would be drift that never converges.
 
+    Scoop has to be there before anything is installed with it: Get throws
+    when an app needs installing or switching and Scoop is missing, so plan
+    says so and an apply stops before it changes anything, rather than at
+    the first Scoop package halfway through. An app that is already as
+    declared needs no Scoop.
+
     Tests point the command and roots elsewhere with WINPKGS_SCOOP,
     WINPKGS_SCOOP_ROOT and WINPKGS_SCOOP_GLOBAL_ROOT.
 #>
@@ -88,6 +94,18 @@ function Get-WinPkgsScoopApp {
     return @{ exists = $true; version = $version; bucket = $bucket; root = $root }
 }
 
+function Get-WinPkgsScoopPackage {
+    # What is installed, and -- before anything is changed -- that Scoop is
+    # there when the app will need it.
+    param([hashtable]$Properties, [hashtable]$Context)
+    $current = Get-WinPkgsScoopApp -Properties $Properties -Context $Context
+    $want = [string]$Properties['version']
+    # A prune entry only runs Scoop when there is something to uninstall.
+    $needsScoop = -not $Properties['prune'] -and (-not $current['exists'] -or ($want -and [string]$current['version'] -ine $want))
+    if ($needsScoop) { Get-WinPkgsScoopScript | Out-Null }
+    return $current
+}
+
 function Test-WinPkgsScoopPackage {
     param([hashtable]$Properties, [hashtable]$Current, [hashtable]$Context)
     if (-not $Current['exists']) { return $false }
@@ -98,11 +116,13 @@ function Test-WinPkgsScoopPackage {
 }
 
 function Get-WinPkgsScoopScript {
-    if ($env:WINPKGS_SCOOP) { return $env:WINPKGS_SCOOP }
-    $root = Get-WinPkgsScoopRoot -Scope user
-    $script = Join-Path $root 'apps\scoop\current\bin\scoop.ps1'
+    # Scoop itself lives in the user's root -- for a system configuration,
+    # the root of the account that approved the elevation.
+    $script = if ($env:WINPKGS_SCOOP) { $env:WINPKGS_SCOOP } else {
+        Join-Path (Get-WinPkgsScoopRoot -Scope user) 'apps\scoop\current\bin\scoop.ps1'
+    }
     if (-not (Test-Path -LiteralPath $script -PathType Leaf)) {
-        throw "Scoop is not installed at $root (expected $script)"
+        throw "Scoop is not installed for $([Environment]::UserName) (expected $script); install it from https://scoop.sh first"
     }
     return $script
 }
@@ -118,7 +138,9 @@ function Invoke-WinPkgsScoop {
     $script = Get-WinPkgsScoopScript
     $userRoot = Get-WinPkgsScoopRoot -Scope user
     $shims = Join-Path $userRoot 'shims'
-    $hostExe = if (Get-Command pwsh.exe -ErrorAction SilentlyContinue) { 'pwsh.exe' } else { 'powershell.exe' }
+    # The host the elevated phase is allowed to run under: not the MSIX pwsh,
+    # which cannot write the HKLM keys a --global install does.
+    $hostExe = Get-WinPkgsElevationHost
     $savedPath = $env:Path
     if ((Test-Path -LiteralPath $shims -PathType Container) -and (($savedPath -split ';') -notcontains $shims)) {
         # git and the other helpers Scoop calls are shims in the user's root,
@@ -198,7 +220,7 @@ function Format-WinPkgsScoopChange {
 }
 
 Register-WinPkgsResource -Type 'winpkgs/scoop' `
-    -Get 'Get-WinPkgsScoopApp' `
+    -Get 'Get-WinPkgsScoopPackage' `
     -Test 'Test-WinPkgsScoopPackage' `
     -Set 'Set-WinPkgsScoopPackage' `
     -Remove 'Remove-WinPkgsScoopPackage' `

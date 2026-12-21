@@ -112,6 +112,33 @@ Describe 'winpkgs/scoop version pin' {
     }
 }
 
+Describe 'winpkgs/scoop without Scoop installed' {
+    BeforeAll {
+        $script:SavedScoop = $env:WINPKGS_SCOOP
+        $env:WINPKGS_SCOOP = Join-Path $TestDrive 'no-such-scoop.ps1'
+        Install-App 'ripgrep' '15.0.0'
+    }
+    AfterAll { $env:WINPKGS_SCOOP = $script:SavedScoop }
+
+    It 'refuses to plan installing an absent app, before anything changes' {
+        { Op Get (Props 'firefox') } | Should -Throw '*Scoop is not installed*no-such-scoop.ps1*'
+    }
+
+    It 'refuses to plan switching to another pinned version' {
+        { Op Get (Props 'ripgrep' -Version '14.1.1') } | Should -Throw '*Scoop is not installed*'
+    }
+
+    It 'needs no Scoop to prune an app that is already gone' {
+        $p = Props 'firefox'; $p['prune'] = $true
+        (Op Get $p).exists | Should -BeFalse
+    }
+
+    It 'needs no Scoop for an app that is already as declared' {
+        (Op Get (Props 'ripgrep')).exists | Should -BeTrue
+        (Op Get (Props 'ripgrep' -Version '15.0.0')).version | Should -Be '15.0.0'
+    }
+}
+
 Describe 'winpkgs/scoop changes' {
     BeforeEach {
         Set-Content -LiteralPath $script:Log -Value ''
@@ -163,6 +190,15 @@ Describe 'winpkgs/scoop changes' {
         Invoke-WinPkgsResource -Type 'winpkgs/scoop' -Operation Remove -Properties $p -Context $ctx
         Calls | Should -Be @('uninstall gh --global')
         $ctx.State.owned.scoop | Should -Not -Contain 'gh'
+    }
+
+    It 'runs Scoop under the host the elevated phase uses, not whichever pwsh is on PATH' {
+        $hostPath = (Get-Process -Id $PID).Path
+        Mock -ModuleName WinPkgs Get-WinPkgsElevationHost { $hostPath }
+        $ctx = New-OwnedContext
+        Invoke-WinPkgsResource -Type 'winpkgs/scoop' -Operation Set -Properties (Props 'firefox') -Current @{ exists = $false } -Context $ctx
+        Should -Invoke -ModuleName WinPkgs Get-WinPkgsElevationHost -Times 1 -Exactly
+        Calls | Should -Be @('install firefox')
     }
 
     It 'throws with the output when scoop exits non-zero' {
