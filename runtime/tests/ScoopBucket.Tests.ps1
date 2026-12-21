@@ -172,14 +172,14 @@ Describe 'a bucket the other configuration still uses' {
 
     It 'removes a bucket nothing else uses' {
         Write-State system @{ owned = @{ scoopBuckets = @() } }
-        $r = Removes
+        $r = @(Removes)
         $r.Count | Should -Be 1
         $r[0].Resource.properties.forget | Should -BeFalse
     }
 
     It 'only forgets a bucket the other kind owns' {
         Write-State system @{ owned = @{ scoopBuckets = @('extras') } }
-        $r = Removes
+        $r = @(Removes)
         $r.Count | Should -Be 1
         $r[0].Resource.properties.forget | Should -BeTrue
         $r[0].Detail | Should -Match 'system configuration still uses it'
@@ -195,7 +195,7 @@ Describe 'a bucket the other configuration still uses' {
         $dir = Join-Path $env:WINPKGS_STATE_DIR 'system'
         New-Item -ItemType Directory -Force -Path $dir | Out-Null
         Set-Content -LiteralPath (Join-Path $dir 'state.json') -Value '{ not json'
-        $r = Removes 3>$null
+        $r = @(Removes) 3>$null
         $r.Count | Should -Be 0
     }
 
