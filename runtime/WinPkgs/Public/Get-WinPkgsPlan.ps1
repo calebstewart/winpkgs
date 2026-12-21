@@ -55,6 +55,25 @@ function Get-WinPkgsPlan {
             }
         }
 
+        if ($prune['scoop']) {
+            $declared = @($resources | Where-Object { $_['type'] -eq 'winpkgs/scoop' } | ForEach-Object { $_['id'] })
+            foreach ($id in @($state['owned']['scoop'])) {
+                if ($id -in $declared) { continue }
+                [pscustomobject]@{
+                    Type     = 'winpkgs/scoop'
+                    Id       = $id
+                    Kind     = $kind
+                    Action   = 'remove'
+                    Detail   = 'installed by winpkgs, no longer declared'
+                    Resource = @{
+                        type = 'winpkgs/scoop'; id = $id; scope = $scope
+                        properties = @{ name = $id; bucket = $null; version = $null; scope = $scope; prune = $true }
+                    }
+                    Current  = $null
+                }
+            }
+        }
+
         if ($prune['files']) {
             $declared = @($resources | Where-Object { $_['type'] -eq 'winpkgs/file' } | ForEach-Object { ConvertTo-WinPkgsPathKey -Dir $_['properties']['target'] })
             foreach ($target in @($state['owned']['files'])) {

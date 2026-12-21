@@ -163,7 +163,7 @@
                 up=$(echo "$doc" | jq '.resources[] | select(.id == "Microsoft.PowerShell") | .properties.upgrade')
                 pinned=$(echo "$doc" | jq '.resources[] | select(.id == "Microsoft.PowerShell") | .properties.pinned')
                 test "$n" = 1 && test "$up" = true && test "$pinned" = false
-                test "$(echo "$doc" | jq -c '.settings')" = '{"generations":{"deleteOlderThan":null,"keep":10},"prune":{"features":true,"files":true,"groupMembers":true,"scheduledTasks":true,"services":true,"winget":true},"substitutions":[{"from":"/home/example","to":"%USERPROFILE%"}]}'
+                test "$(echo "$doc" | jq -c '.settings')" = '{"generations":{"deleteOlderThan":null,"keep":10},"prune":{"features":true,"files":true,"groupMembers":true,"scheduledTasks":true,"scoop":true,"services":true,"winget":true},"substitutions":[{"from":"/home/example","to":"%USERPROFILE%"}]}'
                 test "$(echo "$docOldName" | jq '.settings.prune.winget')" = false
                 test "$(echo "$doc" | jq -r '.kind')" = home
                 test "$(echo "$doc" | jq -r '.version')" = 2
@@ -894,6 +894,94 @@
                 test "$(prop "$systemDoc" 7zip.7zip version)" != null
                 test "$(prop "$systemDoc" wez.wezterm pinned)" = true
                 test "$(prop "$systemDoc" wez.wezterm version)" = 20240203-110809-5046fc22
+                echo ok > $out
+              '';
+
+          # scoop.packages: each entry becomes a winpkgs/scoop resource with
+          # its name, optional bucket, optional exact version pin, and the
+          # scope of the configuration. The other scope is refused by name,
+          # as is a conflicting merge of the same name, and the prune policy
+          # travels in settings.
+          scoop =
+            let
+              homePkgs = home [
+                {
+                  winpkgs.name = "s@h";
+                  winpkgs.cli.enable = false;
+                  winpkgs.powershell.ensure = false;
+                  scoop.packages = [
+                    "neovim"
+                    {
+                      name = "firefox";
+                      bucket = "extras";
+                    }
+                    {
+                      name = "nodejs";
+                      version = "26.15.1";
+                    }
+                  ];
+                }
+              ];
+              systemPkgs = sys [
+                {
+                  winpkgs.name = "s";
+                  scoop.packages = [ "7zip" ];
+                }
+              ];
+              wrongKind = failed (home [
+                {
+                  winpkgs.name = "s@h";
+                  scoop.packages = [
+                    {
+                      name = "firefox";
+                      scope = "machine";
+                    }
+                  ];
+                }
+              ]);
+              conflict = failed (home [
+                {
+                  winpkgs.name = "s@h";
+                  scoop.packages = [
+                    {
+                      name = "nodejs";
+                      version = "1.0.0";
+                    }
+                    {
+                      name = "nodejs";
+                      version = "2.0.0";
+                    }
+                  ];
+                }
+              ]);
+              pruneOff = document (home [
+                {
+                  winpkgs.name = "s@h";
+                  winpkgs.prune.scoop = false;
+                }
+              ]);
+            in
+            pkgs.runCommand "winpkgs-scoop"
+              {
+                doc = document homePkgs;
+                systemDoc = document systemPkgs;
+                inherit wrongKind conflict pruneOff;
+                nativeBuildInputs = [ pkgs.jq ];
+              }
+              ''
+                ids() { jq -r --arg s "$2" '[.resources[] | select(.type == "winpkgs/scoop" and .properties.scope == $s) | .id] | join(",")' <<<"$1"; }
+                prop() { jq -r --arg id "$2" --arg f "$3" '.resources[] | select(.type == "winpkgs/scoop" and .id == $id) | .properties[$f]' <<<"$1"; }
+                test "$(ids "$doc" user)" = "firefox,neovim,nodejs"
+                test "$(prop "$doc" firefox bucket)" = extras
+                test "$(prop "$doc" firefox version)" = null
+                test "$(prop "$doc" nodejs version)" = 26.15.1
+                test "$(prop "$doc" neovim bucket)" = null
+                test "$(prop "$doc" neovim version)" = null
+                test "$(ids "$systemDoc" machine)" = 7zip
+                case "$wrongKind" in *'scope `machine` belongs in the system configuration'*) ;; *) echo "refusal: $wrongKind"; exit 1 ;; esac
+                case "$conflict" in *"scoop.packages: nodejs is pinned to conflicting versions: 1.0.0, 2.0.0"*) ;; *) echo "conflict: $conflict"; exit 1 ;; esac
+                test "$(jq -r '.settings.prune.scoop' <<<"$pruneOff")" = false
+                test "$(jq -r '.settings.prune.scoop' <<<"$doc")" = true
                 echo ok > $out
               '';
 
