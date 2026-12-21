@@ -16,6 +16,26 @@ in
       '';
     };
 
+    scoop = mkOption {
+      type = types.bool;
+      default = true;
+      description = ''
+        Uninstall Scoop packages that winpkgs installed earlier but that are no
+        longer declared. Only packages recorded in winpkgs' own ledger are ever
+        removed; nothing pre-existing is touched.
+      '';
+    };
+
+    scoopBuckets = mkOption {
+      type = types.bool;
+      default = true;
+      description = ''
+        Remove Scoop buckets that winpkgs added and that are no longer
+        declared. Only buckets recorded in winpkgs' own ledger are ever
+        removed; nothing pre-existing is touched.
+      '';
+    };
+
     files = mkOption {
       type = types.bool;
       default = true;

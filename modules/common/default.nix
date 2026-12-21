@@ -32,6 +32,7 @@ in
     (lib.mkAliasOptionModule [ "winpkgs" "packages" "prune" ] [ "winpkgs" "prune" "winget" ])
     ./registry.nix
     ./packages.nix
+    ./scoop.nix
     ./files.nix
     ./fonts.nix
     ./environment.nix

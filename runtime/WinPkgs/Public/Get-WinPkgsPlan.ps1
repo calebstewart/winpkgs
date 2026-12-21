@@ -55,6 +55,54 @@ function Get-WinPkgsPlan {
             }
         }
 
+        if ($prune['scoop']) {
+            $declared = @($resources | Where-Object { $_['type'] -eq 'winpkgs/scoop' } | ForEach-Object { $_['id'] })
+            foreach ($id in @($state['owned']['scoop'])) {
+                if ($id -in $declared) { continue }
+                [pscustomobject]@{
+                    Type     = 'winpkgs/scoop'
+                    Id       = $id
+                    Kind     = $kind
+                    Action   = 'remove'
+                    Detail   = 'installed by winpkgs, no longer declared'
+                    Resource = @{
+                        type = 'winpkgs/scoop'; id = $id; scope = $scope
+                        properties = @{ name = $id; bucket = $null; version = $null; scope = $scope; prune = $true }
+                    }
+                    Current  = $null
+                }
+            }
+        }
+
+        if ($prune['scoopBuckets']) {
+            $declared = @($resources | Where-Object { $_['type'] -eq 'winpkgs/scoopBucket' } | ForEach-Object { $_['id'] })
+            $undeclared = @($state['owned']['scoopBuckets'] | Where-Object { $_ -notin $declared })
+            # One Scoop root serves both kinds: what the other still uses stays.
+            $other = if ($kind -eq 'system') { 'home' } else { 'system' }
+            $inUse = $null
+            if ($undeclared.Count -gt 0) {
+                try { $inUse = Get-WinPkgsScoopBucketsInUse -Kind $other }
+                catch { Write-Warning "[$kind] not pruning Scoop buckets: cannot tell which the $other configuration uses ($($_.Exception.Message))" }
+            }
+            if ($null -ne $inUse) {
+                foreach ($id in $undeclared) {
+                    $forget = $inUse.ContainsKey([string]$id)
+                    [pscustomobject]@{
+                        Type     = 'winpkgs/scoopBucket'
+                        Id       = $id
+                        Kind     = $kind
+                        Action   = 'remove'
+                        Detail   = if ($forget) { "added by winpkgs, no longer declared; the $other configuration still uses it, so it stays" } else { 'added by winpkgs, no longer declared' }
+                        Resource = @{
+                            type = 'winpkgs/scoopBucket'; id = $id; scope = $scope
+                            properties = @{ name = $id; source = $null; forget = $forget; prune = $true }
+                        }
+                        Current  = $null
+                    }
+                }
+            }
+        }
+
         if ($prune['files']) {
             $declared = @($resources | Where-Object { $_['type'] -eq 'winpkgs/file' } | ForEach-Object { ConvertTo-WinPkgsPathKey -Dir $_['properties']['target'] })
             foreach ($target in @($state['owned']['files'])) {

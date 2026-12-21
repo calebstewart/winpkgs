@@ -25,6 +25,8 @@ let
       prune = {
         inherit (cfg.prune)
           winget
+          scoop
+          scoopBuckets
           files
           services
           scheduledTasks
