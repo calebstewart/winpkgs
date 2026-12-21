@@ -909,6 +909,13 @@
                   winpkgs.name = "s@h";
                   winpkgs.cli.enable = false;
                   winpkgs.powershell.ensure = false;
+                  scoop.buckets = [
+                    "extras"
+                    {
+                      name = "my-bucket";
+                      source = "https://example.com/scoop-bucket";
+                    }
+                  ];
                   scoop.packages = [
                     "neovim"
                     {
@@ -954,10 +961,26 @@
                   ];
                 }
               ]);
+              bucketConflict = failed (home [
+                {
+                  winpkgs.name = "s@h";
+                  scoop.buckets = [
+                    {
+                      name = "mine";
+                      source = "https://a";
+                    }
+                    {
+                      name = "mine";
+                      source = "https://b";
+                    }
+                  ];
+                }
+              ]);
               pruneOff = document (home [
                 {
                   winpkgs.name = "s@h";
                   winpkgs.prune.scoop = false;
+                  winpkgs.prune.scoopBuckets = false;
                 }
               ]);
             in
@@ -965,13 +988,24 @@
               {
                 doc = document homePkgs;
                 systemDoc = document systemPkgs;
-                inherit wrongKind conflict pruneOff;
+                inherit
+                  wrongKind
+                  conflict
+                  bucketConflict
+                  pruneOff
+                  ;
                 nativeBuildInputs = [ pkgs.jq ];
               }
               ''
                 ids() { jq -r --arg s "$2" '[.resources[] | select(.type == "winpkgs/scoop" and .properties.scope == $s) | .id] | join(",")' <<<"$1"; }
                 prop() { jq -r --arg id "$2" --arg f "$3" '.resources[] | select(.type == "winpkgs/scoop" and .id == $id) | .properties[$f]' <<<"$1"; }
+                buckets() { jq -r '[.resources[] | select(.type == "winpkgs/scoopBucket") | .id] | join(",")' <<<"$1"; }
                 test "$(ids "$doc" user)" = "firefox,neovim,nodejs"
+                test "$(buckets "$doc")" = "extras,my-bucket"
+                test "$(jq -r '.resources[] | select(.type == "winpkgs/scoopBucket" and .id == "extras") | .properties.source' <<<"$doc")" = null
+                test "$(jq -r '.resources[] | select(.type == "winpkgs/scoopBucket" and .id == "my-bucket") | .properties.source' <<<"$doc")" = https://example.com/scoop-bucket
+                # Buckets come before the packages that install from them.
+                test "$(jq -r '[.resources[] | select(.type == "winpkgs/scoopBucket" or .type == "winpkgs/scoop") | .type] | join(",")' <<<"$doc")" = "winpkgs/scoopBucket,winpkgs/scoopBucket,winpkgs/scoop,winpkgs/scoop,winpkgs/scoop"
                 test "$(prop "$doc" firefox bucket)" = extras
                 test "$(prop "$doc" firefox version)" = null
                 test "$(prop "$doc" nodejs version)" = 26.15.1
@@ -980,8 +1014,11 @@
                 test "$(ids "$systemDoc" machine)" = 7zip
                 case "$wrongKind" in *'scope `machine` belongs in the system configuration'*) ;; *) echo "refusal: $wrongKind"; exit 1 ;; esac
                 case "$conflict" in *"scoop.packages: nodejs is pinned to conflicting versions: 1.0.0, 2.0.0"*) ;; *) echo "conflict: $conflict"; exit 1 ;; esac
+                case "$bucketConflict" in *"scoop.buckets: mine is given conflicting sources: https://a, https://b"*) ;; *) echo "bucket conflict: $bucketConflict"; exit 1 ;; esac
                 test "$(jq -r '.settings.prune.scoop' <<<"$pruneOff")" = false
                 test "$(jq -r '.settings.prune.scoop' <<<"$doc")" = true
+                test "$(jq -r '.settings.prune.scoopBuckets' <<<"$pruneOff")" = false
+                test "$(jq -r '.settings.prune.scoopBuckets' <<<"$doc")" = true
                 echo ok > $out
               '';
 

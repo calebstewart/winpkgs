@@ -1,6 +1,7 @@
-# Packages installed through Scoop. Scoop has no manifest tree to pin versions
-# against here: an entry names the app and optionally the bucket it comes
-# from, and `version`, when given, is a pin the installed version must equal.
+# Packages installed through Scoop, and the buckets they come from. Scoop has
+# no manifest tree to pin versions against here: an entry names the app and
+# optionally the bucket it comes from, and `version`, when given, is a pin the
+# installed version must equal.
 {
   lib,
   config,
@@ -12,6 +13,49 @@ let
   sugar = import ./sugar.nix { inherit lib; };
   cfg = config.scoop;
   scope = sugar.scopeOfKind winpkgsKind;
+
+  bucket = types.submodule {
+    options = {
+      name = mkOption {
+        type = types.str;
+        example = "extras";
+        description = ''
+          The bucket's name, as `scoop bucket add <name>` takes it.
+        '';
+      };
+      source = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "https://github.com/ScoopInstaller/Extras";
+        description = ''
+          The bucket repository's URL. `null` loads one of Scoop's known
+          buckets by name (`scoop bucket known` lists them).
+        '';
+      };
+    };
+  };
+
+  distinct = f: ps: lib.unique (lib.filter (v: v != null) (map f ps));
+  bucketSources = distinct (b: b.source);
+  bucketsByName = lib.groupBy (b: b.name) cfg.buckets;
+  buckets = lib.mapAttrsToList (name: bs: {
+    inherit name;
+    source =
+      let
+        sources = bucketSources bs;
+      in
+      if sources == [ ] then null else lib.head sources;
+  }) bucketsByName;
+
+  bucketConflicts = lib.concatLists (
+    lib.mapAttrsToList (
+      name: bs:
+      lib.optional (lib.length (bucketSources bs) > 1) {
+        assertion = false;
+        message = "scoop.buckets: ${name} is given conflicting sources: ${lib.concatStringsSep ", " (bucketSources bs)}";
+      }
+    ) bucketsByName
+  );
 
   scoopPackage = types.submodule {
     options = {
@@ -29,8 +73,9 @@ let
         example = "extras";
         description = ''
           The bucket to install the app from, when more than one carries the
-          name. Used when the app is installed; an install already present is
-          not moved between buckets. `null` lets Scoop search its buckets.
+          name. `scoop buckets` adds the bucket first when it is declared there.
+          Used when the app is installed; an install already present is not
+          moved between buckets. `null` lets Scoop search its buckets.
         '';
       };
       version = mkOption {
@@ -63,7 +108,6 @@ let
     };
   };
 
-  distinct = f: ps: lib.unique (lib.filter (v: v != null) (map f ps));
   byName = lib.groupBy (p: p.name) cfg.packages;
   merged = lib.mapAttrsToList (
     name: ps:
@@ -104,45 +148,78 @@ let
   wrongKind = lib.filter (p: p.scope != null && p.scope != scope) merged;
 in
 {
-  options.scoop.packages = mkOption {
-    type = types.listOf (types.coercedTo types.str (name: { inherit name; }) scoopPackage);
-    default = [ ];
-    example = lib.literalExpression ''
-      [
-        "neovim"
-        { name = "firefox"; bucket = "extras"; }
-        { name = "nodejs"; version = "26.15.1"; }
-      ]
-    '';
-    description = ''
-      Packages to install with Scoop. A bare string is the app name. Listing a
-      name more than once (e.g. from several modules) is fine; the entries are
-      merged and must not disagree on `bucket`, `version` or `scope`.
-    '';
+  options.scoop = {
+    buckets = mkOption {
+      type = types.listOf (types.coercedTo types.str (name: { inherit name; }) bucket);
+      default = [ ];
+      example = lib.literalExpression ''
+        [
+          "extras"
+          {
+            name = "my-bucket";
+            source = "https://github.com/me/scoop-bucket";
+          }
+        ]
+      '';
+      description = ''
+        Scoop buckets to add before packages from them are installed. A bare
+        string is the name of one of Scoop's known buckets; an entry with a
+        `source` adds a bucket from a repository URL. Listing a name more than
+        once is fine; the entries are merged and must not disagree on `source`.
+      '';
+    };
+
+    packages = mkOption {
+      type = types.listOf (types.coercedTo types.str (name: { inherit name; }) scoopPackage);
+      default = [ ];
+      example = lib.literalExpression ''
+        [
+          "neovim"
+          { name = "firefox"; bucket = "extras"; }
+          { name = "nodejs"; version = "26.15.1"; }
+        ]
+      '';
+      description = ''
+        Packages to install with Scoop. A bare string is the app name. Listing a
+        name more than once (e.g. from several modules) is fine; the entries are
+        merged and must not disagree on `bucket`, `version` or `scope`.
+      '';
+    };
   };
 
   config = {
-    assertions = conflicts ++ [
-      {
-        assertion = wrongKind == [ ];
-        message = "scoop.packages: ${lib.concatStringsSep ", " (map (p: p.name) wrongKind)}: scope `${
-          sugar.scopeOfKind (if winpkgsKind == "system" then "home" else "system")
-        }` belongs in the ${if winpkgsKind == "system" then "home" else "system"} configuration";
-      }
-    ];
+    assertions =
+      bucketConflicts
+      ++ conflicts
+      ++ [
+        {
+          assertion = wrongKind == [ ];
+          message = "scoop.packages: ${lib.concatStringsSep ", " (map (p: p.name) wrongKind)}: scope `${
+            sugar.scopeOfKind (if winpkgsKind == "system" then "home" else "system")
+          }` belongs in the ${if winpkgsKind == "system" then "home" else "system"} configuration";
+        }
+      ];
 
-    winpkgs.resources = map (p: {
-      type = "winpkgs/scoop";
-      id = p.name;
-      inherit scope;
-      properties = {
-        inherit (p)
-          name
-          bucket
-          version
-          ;
-        scope = installerScope p;
-      };
-    }) merged;
+    # Buckets come before the packages that install from them.
+    winpkgs.resources =
+      map (b: {
+        type = "winpkgs/scoopBucket";
+        id = b.name;
+        inherit scope;
+        properties = { inherit (b) name source; };
+      }) buckets
+      ++ map (p: {
+        type = "winpkgs/scoop";
+        id = p.name;
+        inherit scope;
+        properties = {
+          inherit (p)
+            name
+            bucket
+            version
+            ;
+          scope = installerScope p;
+        };
+      }) merged;
   };
 }

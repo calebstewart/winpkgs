@@ -26,6 +26,7 @@ let
         inherit (cfg.prune)
           winget
           scoop
+          scoopBuckets
           files
           services
           scheduledTasks
