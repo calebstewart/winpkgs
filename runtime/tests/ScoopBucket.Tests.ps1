@@ -129,3 +129,103 @@ Describe 'scoop bucket prune policy' {
         $removes.Count | Should -Be 0
     }
 }
+
+Describe 'a bucket the other configuration still uses' {
+    BeforeAll {
+        $env:WINPKGS_STATE_DIR = Join-Path $TestDrive 'shared-state'
+        function Write-State([string]$Kind, [hashtable]$State) {
+            $dir = Join-Path $env:WINPKGS_STATE_DIR $Kind
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            $State | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $dir 'state.json') -Encoding utf8
+        }
+        function Write-SystemGeneration([string[]]$Buckets) {
+            # Generation 1 of the system kind, declaring the given buckets.
+            $gen = Join-Path $env:WINPKGS_STATE_DIR 'system\generations\001'
+            New-Item -ItemType Directory -Force -Path (Join-Path $gen 'closure') | Out-Null
+            $resources = @(foreach ($b in $Buckets) {
+                    @{ type = 'winpkgs/scoopBucket'; id = $b; scope = 'machine'; properties = @{ name = $b; source = $null } }
+                })
+            @{ version = 2; kind = 'system'; name = 'sys'; settings = @{}; resources = $resources } | ConvertTo-Json -Depth 10 |
+                Set-Content -LiteralPath (Join-Path $gen 'closure\config.json') -Encoding utf8
+            @{ fingerprint = 'x'; files = @{}; directories = @() } | ConvertTo-Json -Depth 5 |
+                Set-Content -LiteralPath (Join-Path $gen 'manifest.json') -Encoding utf8
+        }
+        function Write-HomeDoc {
+            return @{
+                version   = 2; kind = 'home'; name = 'bucket-prune'; root = $TestDrive
+                settings  = @{
+                    prune         = @{ scoopBuckets = $true; scoop = $false; winget = $false; files = $false }
+                    generations   = @{ keep = 10; deleteOlderThan = $null }
+                    substitutions = @()
+                }
+                resources = @()
+            }
+        }
+        function Removes { @(Get-WinPkgsPlan -Document (Write-HomeDoc) | Where-Object Action -eq 'remove') }
+    }
+    BeforeEach {
+        Remove-Item -LiteralPath $env:WINPKGS_STATE_DIR -Recurse -Force -ErrorAction SilentlyContinue
+        Set-Content -LiteralPath $script:Log -Value ''
+        Write-State home @{ owned = @{ scoopBuckets = @('extras') } }
+    }
+    AfterAll { Remove-Item Env:\WINPKGS_STATE_DIR -ErrorAction SilentlyContinue }
+
+    It 'removes a bucket nothing else uses' {
+        Write-State system @{ owned = @{ scoopBuckets = @() } }
+        $r = Removes
+        $r.Count | Should -Be 1
+        $r[0].Resource.properties.forget | Should -BeFalse
+    }
+
+    It 'only forgets a bucket the other kind owns' {
+        Write-State system @{ owned = @{ scoopBuckets = @('extras') } }
+        $r = Removes
+        $r.Count | Should -Be 1
+        $r[0].Resource.properties.forget | Should -BeTrue
+        $r[0].Detail | Should -Match 'system configuration still uses it'
+    }
+
+    It 'only forgets a bucket the other kind''s current generation declares, owned or not' {
+        Write-State system @{ owned = @{ scoopBuckets = @() }; current = 1 }
+        Write-SystemGeneration @('extras')
+        (Removes)[0].Resource.properties.forget | Should -BeTrue
+    }
+
+    It 'leaves the bucket and its ownership alone when the other kind cannot be read' {
+        $dir = Join-Path $env:WINPKGS_STATE_DIR 'system'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        Set-Content -LiteralPath (Join-Path $dir 'state.json') -Value '{ not json'
+        $r = Removes 3>$null
+        $r.Count | Should -Be 0
+    }
+
+    It 'forgetting runs no scoop and drops only the ownership' {
+        New-Item -ItemType Directory -Force -Path (Join-Path $env:WINPKGS_SCOOP_ROOT 'buckets\extras') | Out-Null
+        $ctx = New-OwnedContext @('extras')
+        Invoke-WinPkgsResource -Type 'winpkgs/scoopBucket' -Operation Remove -Properties @{ name = 'extras'; source = $null; forget = $true } -Context $ctx
+        Calls | Should -BeNullOrEmpty
+        $ctx.State.owned.scoopBuckets | Should -Not -Contain 'extras'
+        Test-Path (Join-Path $env:WINPKGS_SCOOP_ROOT 'buckets\extras') | Should -BeTrue
+    }
+}
+
+Describe 'winpkgs/scoopBucket without Scoop installed' {
+    BeforeAll {
+        $script:SavedScoop = $env:WINPKGS_SCOOP
+        $env:WINPKGS_SCOOP = Join-Path $TestDrive 'no-such-scoop.ps1'
+    }
+    AfterAll { $env:WINPKGS_SCOOP = $script:SavedScoop }
+
+    It 'refuses to plan adding a bucket' {
+        { Op Get (Props 'nonportable') } | Should -Throw '*Scoop is not installed*'
+    }
+
+    It 'needs no Scoop to prune a bucket that is already gone' {
+        (Op Get @{ name = 'gone'; source = $null; prune = $true }).exists | Should -BeFalse
+    }
+
+    It 'needs no Scoop for a bucket that is already there' {
+        New-Item -ItemType Directory -Force -Path (Join-Path $env:WINPKGS_SCOOP_ROOT 'buckets\versions') | Out-Null
+        (Op Get (Props 'versions')).exists | Should -BeTrue
+    }
+}

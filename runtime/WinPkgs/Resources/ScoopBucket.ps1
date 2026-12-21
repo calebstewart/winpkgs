@@ -13,6 +13,14 @@
     URL it was added from is not compared, since Scoop has no command to
     repoint a bucket and a changed source would otherwise be drift that never
     converges. Remove runs `scoop bucket rm`.
+
+    Both configurations share the one Scoop root, so a bucket one of them
+    stops declaring may still be the other's: owned by it, or declared by
+    the generation it is on. Then prune only forgets owning it (properties
+    `forget`) and the bucket stays (Get-WinPkgsScoopBucketsInUse).
+
+    Get throws when the bucket has to be added and Scoop is missing, so the
+    apply stops before it changes anything (see Scoop.ps1).
 #>
 
 function Get-WinPkgsScoopBucket {
@@ -21,7 +29,29 @@ function Get-WinPkgsScoopBucket {
     $name = [string]$Properties['name']
     $root = Get-WinPkgsScoopRoot -Scope user
     $dir = Join-Path $root "buckets\$name"
-    return @{ exists = (Test-Path -LiteralPath $dir -PathType Container); name = $name; root = $root }
+    $exists = Test-Path -LiteralPath $dir -PathType Container
+    if (-not $exists -and -not $Properties['prune']) { Get-WinPkgsScoopScript | Out-Null }
+    return @{ exists = $exists; name = $name; root = $root }
+}
+
+function Get-WinPkgsScoopBucketsInUse {
+    <#
+        The buckets the other configuration kind uses: those its ledger owns and
+        those the document of its current generation declares. Throws when that
+        cannot be read, so that the caller can leave the bucket alone.
+    #>
+    param([Parameter(Mandatory)][ValidateSet('system', 'home')][string]$Kind)
+    $names = @{}
+    $state = Read-WinPkgsState -Kind $Kind
+    foreach ($n in @($state['owned']['scoopBuckets'])) { if ($n) { $names[[string]$n] = $true } }
+    $current = [int]$state['current']
+    if ($current -gt 0 -and (Get-WinPkgsGenerationManifest -Kind $Kind -Number $current)) {
+        $document = Read-WinPkgsGenerationDocument -Kind $Kind -Number $current
+        foreach ($r in @($document['resources'])) {
+            if ($r['type'] -eq 'winpkgs/scoopBucket') { $names[[string]$r['properties']['name']] = $true }
+        }
+    }
+    return $names
 }
 
 function Test-WinPkgsScoopBucket {
@@ -49,7 +79,7 @@ function Remove-WinPkgsScoopBucket {
 
     $name = [string]$Properties['name']
     $current = Get-WinPkgsScoopBucket -Properties $Properties -Context $Context
-    if ($current['exists']) {
+    if ($current['exists'] -and -not $Properties['forget']) {
         Invoke-WinPkgsScoop -ScoopArguments @('bucket', 'rm', $name) | Out-Null
     }
     Remove-WinPkgsOwned -Context $Context -Backend 'scoopBuckets' -Id $name
@@ -57,6 +87,7 @@ function Remove-WinPkgsScoopBucket {
 
 function Format-WinPkgsScoopBucketChange {
     param([hashtable]$Properties, [hashtable]$Current)
+    if ($Properties['forget']) { return 'still used by the other configuration; forgotten, not removed' }
     if (-not $Current['exists']) { return 'absent -> added' }
     return 'present'
 }
